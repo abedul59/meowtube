@@ -17,7 +17,7 @@
     <div v-if="pending" class="text-center text-gray-400 py-20 text-xl animate-pulse">載入片單中...</div>
     
     <div v-else>
-      <div class="mb-12">
+      <div id="series" class="mb-12 scroll-mt-6">
         <h2 class="text-2xl font-bold text-white mb-6 border-b border-gray-700 pb-2">📺 影集與動畫</h2>
         <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
           <div v-for="s in seriesList" :key="s.id" class="bg-gray-800 rounded-xl overflow-hidden shadow-xl border border-gray-700 relative group transition-transform hover:-translate-y-1">
@@ -40,7 +40,7 @@
         </div>
       </div>
 
-      <div>
+      <div id="movies" class="scroll-mt-6">
         <h2 class="text-2xl font-bold text-white mb-6 border-b border-gray-700 pb-2">🎬 獨立電影</h2>
         <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
           <div v-for="movie in movies" :key="movie.id" class="bg-gray-800 rounded-xl overflow-hidden shadow-xl border border-gray-700 relative group transition-transform hover:-translate-y-1">

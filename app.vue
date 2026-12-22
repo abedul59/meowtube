@@ -1,5 +1,7 @@
 <template>
-  <div class="bg-gray-900 min-h-screen text-white font-sans">
+  <div class="bg-gray-900 min-h-screen text-white font-sans" :class="{ 'festival-site': activeTheme.id !== 'default' }"
+    :style="festivalThemeStyle(activeTheme)">
+    <FestivalBackdrop v-if="activeTheme.id !== 'default'" :theme="activeTheme" />
     
     <div v-if="!isAuthenticated" class="flex items-center justify-center min-h-screen p-4 bg-gray-900">
       <div class="bg-gray-800 p-8 rounded-2xl shadow-2xl max-w-sm w-full border border-gray-700 animate-fade-in">
@@ -22,7 +24,8 @@
           <p v-if="errorMsg" class="text-red-400 text-sm text-center font-bold animate-shake">{{ errorMsg }}</p>
 
           <button 
-            @click="login" 
+            @click="login"
+            :disabled="loginBusy"
             class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-4 rounded-lg transition-colors shadow-lg shadow-indigo-900/50"
           >
             解鎖進入
@@ -31,7 +34,7 @@
       </div>
     </div>
 
-    <div v-else class="animate-fade-in">
+    <div v-else class="festival-page-shell animate-fade-in">
       <NuxtPage />
     </div>
 
@@ -40,47 +43,55 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
+import { festivalThemeStyle } from '~/utils/festivalThemes'
 
-const isAuthenticated = ref(false)
+const { activeTheme, loadTheme } = useFestivalTheme()
+onMounted(() => loadTheme().catch(() => {}))
+
+const isAuthenticated = useState('theater-authenticated', () => false)
 const inputPassword = ref('')
 const errorMsg = ref('')
+const loginBusy = ref(false)
 
-// 網頁載入時，檢查瀏覽器是否已經有通行證
-onMounted(() => {
-  const savedAuth = localStorage.getItem('meowtube_visitor_auth')
-  if (savedAuth === 'true') {
-    isAuthenticated.value = true
+onMounted(async () => {
+  try {
+    const session = await $fetch('/api/theater-session')
+    isAuthenticated.value = session.authenticated
+  } catch {
+    errorMsg.value = '目前無法連線至登入服務。'
   }
 })
 
-// 產生 YYMMDD 格式的當日密碼
-const getDynamicPassword = () => {
-  const today = new Date()
-  const yy = String(today.getFullYear()).slice(-2)
-  const mm = String(today.getMonth() + 1).padStart(2, '0')
-  const dd = String(today.getDate()).padStart(2, '0')
-  return `${yy}${mm}${dd}`
-}
-
-// 登入驗證邏輯
-const login = () => {
-  // 取得今天的正確密碼 (例如：2026年6月5日會回傳 '260605')
-  const correctPassword = getDynamicPassword()
-  
-  if (inputPassword.value === correctPassword) {
-    isAuthenticated.value = true
-    errorMsg.value = ''
-    // 將登入狀態存入瀏覽器，下次打開就不用重新輸入
-    localStorage.setItem('meowtube_visitor_auth', 'true')
-  } else {
-    // 錯誤訊息保持一般化，絕對不提示是日期或動態密碼
-    errorMsg.value = '❌ 密碼錯誤，請重新輸入'
+async function login() {
+  if (loginBusy.value || !inputPassword.value) return
+  loginBusy.value = true
+  errorMsg.value = ''
+  try {
+    const session = await $fetch('/api/theater-session', {
+      method: 'POST',
+      body: { password: inputPassword.value }
+    })
+    isAuthenticated.value = session.authenticated
+  } catch (error) {
+    errorMsg.value = error.statusCode === 401 ? '密碼錯誤，請重新輸入。' : '目前無法連線至登入服務。'
+  } finally {
     inputPassword.value = ''
+    loginBusy.value = false
   }
 }
 </script>
 
 <style>
+.festival-site {
+  background: radial-gradient(ellipse at 50% 0, var(--festival-surface), transparent 35rem), var(--festival-base);
+}
+.festival-site > .bg-gray-900, .festival-site > .festival-page-shell > .bg-gray-900,
+.festival-site > .festival-page-shell > [class*="bg-[#1a1c23]"] {
+  background-color: transparent;
+}
+.festival-site > .bg-gray-900, .festival-site > .festival-page-shell > .min-h-screen {
+  min-height: calc(100vh - 8.5rem);
+}
 /* 全域深色背景，確保滑動時不會露出白底 */
 body {
   background-color: #111827;

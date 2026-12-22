@@ -1,5 +1,8 @@
 <template>
   <div class="p-4 md:p-8 text-white min-h-screen bg-black">
+    <div class="max-w-5xl mx-auto">
+      <PlaybackNavigation :video-home="episodeData?.series_id ? `/secret-zone/series/${episodeData.series_id}` : '/secret-zone'" />
+    </div>
     <div v-if="pending" class="flex justify-center items-center h-64">
       <div class="w-10 h-10 border-4 border-purple-500 border-t-transparent rounded-full animate-spin"></div>
       <span class="ml-4 text-xl text-purple-400 font-bold">⏳ 正在載入私密影片...</span>
@@ -11,14 +14,6 @@
     
     <div v-else class="max-w-5xl mx-auto animate-fade-in">
       
-      <!-- 返回按鈕 -->
-      <button 
-        @click="router.back()" 
-        class="mb-6 inline-flex items-center text-gray-400 hover:text-white transition font-bold bg-gray-800 px-4 py-2 rounded-lg border border-gray-700 shadow-sm"
-      >
-        ⬅ 返回影集列表
-      </button>
-
       <!-- 影片標題 -->
       <h1 class="text-2xl md:text-3xl font-bold mb-6 text-purple-400">
         第 {{ episodeData?.episode }} 集：{{ episodeData?.title || '未命名私密影片' }}
@@ -67,10 +62,9 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 
 const route = useRoute()
-const router = useRouter()
 const supabase = useSupabaseClient()
 const episodeId = route.params.id
 

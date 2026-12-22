@@ -1,10 +1,7 @@
 <template>
   <div class="min-h-screen bg-gray-900 text-white p-4 md:p-8">
     <div class="max-w-5xl mx-auto">
-      <!-- 返回按鈕 -->
-      <button @click="$router.back()" class="mb-6 inline-flex items-center text-gray-400 hover:text-white transition font-bold bg-gray-800 px-4 py-2 rounded-lg border border-gray-700 shadow-sm">
-        ⬅ 返回上一頁
-      </button>
+      <PlaybackNavigation video-home="/#movies" />
 
       <!-- 載入中狀態 -->
       <div v-if="loading" class="flex justify-center items-center h-64">

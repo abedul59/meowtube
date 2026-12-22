@@ -7,6 +7,11 @@ export default defineNuxtConfig({
     // 讓所有頁面預設不需要登入也能觀看（因為這是家庭劇院）
     redirect: false
   },
+  runtimeConfig: {
+    theaterPassword: '',
+    theaterSessionKey: '',
+    themeSupabaseSecretKey: ''
+  },
   app: {
     head: {
       title: '家庭劇院串流中心',
