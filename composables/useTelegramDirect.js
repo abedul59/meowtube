@@ -12,7 +12,6 @@ const STREAM_PREFIX = '/telegram-stream/'
 const LOCK_NAME = 'meowtube-telegram'
 const CONNECT_TIMEOUT_MS = 20_000
 const MAX_UPLOAD_BYTES = 2000 * 1024 * 1024
-const DELETE_BATCH = 100
 
 // 整個分頁共用一條連線，換頁時不必重新連接。以下狀態只會在瀏覽器中變更。
 const user = shallowRef(null)
@@ -55,7 +54,6 @@ export function describeTelegramError(error) {
     PHONE_NUMBER_BANNED: '這個手機號碼已被 Telegram 停用。',
     ACCESS_TOKEN_INVALID: '機器人的 Token 不正確，請檢查 Vercel 設定。',
     ACCESS_TOKEN_EXPIRED: '機器人的 Token 已失效，請更新 Vercel 設定。',
-    MESSAGE_DELETE_FORBIDDEN: '沒有刪除權限。請在群組的管理員設定中，允許機器人「刪除訊息」。',
     CHAT_ADMIN_REQUIRED: '需要群組管理員權限。',
     CHAT_WRITE_FORBIDDEN: '沒有在群組發送訊息的權限。',
     CHAT_SEND_MEDIA_FORBIDDEN: '沒有在群組傳送檔案的權限。',
@@ -228,22 +226,6 @@ async function uploadVideo(file, { caption, secret = false, onProgress }) {
   return message.id
 }
 
-// 只刪除含檔案的訊息，避免選錯群組時誤刪對話；已不存在的訊息視為完成。
-async function deleteVideos(ids, { secret = false } = {}) {
-  const groupId = await openGroup(secret)
-  const existing = []
-  for (let i = 0; i < ids.length; i += DELETE_BATCH) {
-    const messages = await client.getMessages(groupId, ids.slice(i, i + DELETE_BATCH))
-    existing.push(...messages.filter(Boolean))
-  }
-  if (existing.some(message => !['video', 'document', 'audio'].includes(message.media?.type))) {
-    throw new Error('對應的 Telegram 訊息不是影片檔，請確認群組設定正確。沒有刪除任何檔案。')
-  }
-  for (let i = 0; i < existing.length; i += DELETE_BATCH) {
-    await client.deleteMessagesById(groupId, existing.slice(i, i + DELETE_BATCH).map(message => message.id))
-  }
-}
-
 async function openVideo(messageId, { secret = false } = {}) {
   await prepareWorker()
   const groupId = await openGroup(secret)
@@ -346,6 +328,6 @@ export function useTelegramDirect() {
     getGroup: kind => localStorage.getItem(GROUP_KEYS[kind]) ?? '',
     setGroup: (kind, id) => localStorage.setItem(GROUP_KEYS[kind], id),
     closeVideo: () => { source = null },
-    connectSaved, login, submitPrompt, cancelPrompt, listGroups, getGroupName, openVideo, uploadVideo, deleteVideos, logout
+    connectSaved, login, submitPrompt, cancelPrompt, listGroups, getGroupName, openVideo, uploadVideo, logout
   }
 }

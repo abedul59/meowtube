@@ -342,7 +342,7 @@ const handleUpload = async () => {
         : uploadForm.value.title
 
       const isEpisode = uploadForm.value.type === 'episode'
-      const { value, method } = await uploadVideo(currentFile, {
+      const { id, method } = await uploadVideo(currentFile, {
         title: fileTitle,
         caption: isEpisode ? `📺 影集 - S${uploadForm.value.season}E${currentEpisodeNumber} ${fileTitle}` : `🎬 ${fileTitle}`,
         secret: uploadForm.value.isSecret,
@@ -351,7 +351,7 @@ const handleUpload = async () => {
         },
         onFallback: reason => { uploadStatus.value = `🟠 ${reason} 改用原本的 API 上傳中，請保持網頁開啟…` }
       })
-      const finalMessageId = String(value)
+      const finalMessageId = String(id)
 
       uploadStatus.value = `檔案 ${i + 1} 上傳成功（${method === 'direct' ? '🟢 新的方式' : '🟠 原本的方式'}，訊息編號 ${finalMessageId}），寫入資料庫...`
 

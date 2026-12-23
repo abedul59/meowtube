@@ -7,7 +7,7 @@ const rows = [
   { topic: '使用前設定', direct: '設定一次機器人；未設定時每台裝置各登入一次', render: '各主機分別設定與更新' },
   { topic: '瀏覽器需求', direct: '需要較新的瀏覽器；無痕模式可能無法使用', render: '一般瀏覽器都可使用' },
   { topic: '同時使用', direct: '每台裝置一次限一個分頁', render: '不限分頁' },
-  { topic: '上傳與刪除', direct: '單檔上限 2 GB；刪除需給機器人「刪除訊息」權限', render: '需要 API 支援；目前的 API 程式沒有這兩項功能' },
+  { topic: '上傳影片', direct: '單檔上限 2 GB，直接傳到 Telegram', render: '需要 API 支援；目前的 API 程式沒有上傳功能' },
   { topic: '投放到電視', direct: '可能無法使用', render: '較可能可用，視裝置而定' },
   { topic: '安全性', direct: '需要進站密碼；知道密碼的人可能取得機器人 Token', render: '沒有驗證，知道 API 網址的人就能看影片' },
   { topic: '主要風險', direct: 'Telegram 限速，或更改連線規則', render: '額度用完、主機休眠，或多帳號被停用' }
@@ -15,6 +15,7 @@ const rows = [
 const shared = [
   '影片都存放在 Telegram。群組或帳號出問題時兩種方式都會失效，重要影片請另外備份。',
   '建議使用 MP4（H.264＋AAC）。MKV、HEVC 等格式不一定能播放。',
+  '從網站刪除影片可能只移除片單，Telegram 上的檔案請到群組確認。',
   '電腦版 Go 上傳程式獨立運作，不受這裡的選擇影響。'
 ]
 </script>

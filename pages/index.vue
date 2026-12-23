@@ -85,7 +85,7 @@
 import { ref } from 'vue'
 
 const supabase = useSupabaseClient()
-const { deleteVideosOrConfirm } = useVideoStorage()
+const API_BASE_URL = 'https://lawxstudents168-meowtube-api.hf.space'
 
 // 💡 關鍵修復：將 isAdmin 升級為 Nuxt 的全域狀態 (useState)，這樣換頁就不會重置！
 const isAdmin = useState('isAdmin', () => false)
@@ -110,7 +110,7 @@ const seriesList = ref(fetchResult.value?.seriesList || [])
 const handleDeleteMovie = async (dbId, tgMessageId) => {
   if (!confirm('⚠️ 確定刪除電影？(將同步銷毀 TG 檔案)')) return
   try {
-    if (!await deleteVideosOrConfirm([tgMessageId])) return
+    if (tgMessageId) await fetch(`${API_BASE_URL}/delete/${tgMessageId}`, { method: 'DELETE' }).catch(()=>{})
     const { error } = await supabase.from('movies').delete().eq('id', dbId)
     if (error) throw error
     movies.value = movies.value.filter(m => m.id !== dbId)
@@ -120,9 +120,10 @@ const handleDeleteMovie = async (dbId, tgMessageId) => {
 const handleDeleteSeries = async (seriesId) => {
   if (!confirm('⚠️ 確定刪除影集與所有集數？(將同步銷毀 TG 檔案)')) return
   try {
-    const { data: eps, error: epsError } = await supabase.from('episodes').select('tg_message_id').eq('series_id', seriesId)
-    if (epsError) throw epsError
-    if (!await deleteVideosOrConfirm(eps.map(ep => ep.tg_message_id))) return
+    const { data: eps } = await supabase.from('episodes').select('tg_message_id').eq('series_id', seriesId)
+    if (eps) {
+      for (const ep of eps) await fetch(`${API_BASE_URL}/delete/${ep.tg_message_id}`, { method: 'DELETE' }).catch(()=>{})
+    }
     const { error } = await supabase.from('series').delete().eq('id', seriesId)
     if (error) throw error
     seriesList.value = seriesList.value.filter(s => s.id !== seriesId)

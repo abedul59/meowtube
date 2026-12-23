@@ -10,7 +10,7 @@ onMounted(() => { mode.value = getMode() })
   <section id="playback" aria-labelledby="playback-settings-title" class="mb-8 space-y-5 rounded-xl border border-gray-700 bg-gray-800 p-5 text-white">
     <div>
       <h2 id="playback-settings-title" class="text-xl font-bold">播放方式</h2>
-      <p class="text-sm text-gray-300">這裡的設定只影響目前這台裝置，上傳和刪除影片也使用相同方式。</p>
+      <p class="text-sm text-gray-300">這裡的設定只影響目前這台裝置，上傳影片也使用相同方式。</p>
     </div>
 
     <fieldset class="space-y-2">
