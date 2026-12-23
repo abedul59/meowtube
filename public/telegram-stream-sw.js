@@ -1,5 +1,6 @@
-// 只服務 /direct-test 測試頁：把 <video> 的 Range 請求轉交給頁面，由頁面向 Telegram 取得資料。
-const STREAM_PREFIX = '/direct-test/stream/'
+// 只處理 /telegram-stream/：把 <video> 的 Range 請求轉交給頁面，由頁面向 Telegram 取得資料。
+// 其他請求一律不攔截。
+const STREAM_PREFIX = '/telegram-stream/'
 const REPLY_TIMEOUT_MS = 60_000
 
 self.addEventListener('install', () => self.skipWaiting())
@@ -15,10 +16,15 @@ self.addEventListener('fetch', event => {
 })
 
 async function respond(event, sourceId) {
-  const client = await self.clients.get(event.clientId)
-  if (!client) return new Response(null, { status: 503 })
-
-  const reply = await askPage(client, { type: 'direct-test-range', sourceId, range: event.request.headers.get('Range') })
+  const message = { type: 'telegram-range', sourceId, range: event.request.headers.get('Range') }
+  const client = event.clientId && await self.clients.get(event.clientId)
+  // 部分瀏覽器的影片請求不帶 clientId，此時詢問所有分頁，由持有該影片的分頁回答。
+  const pages = client ? [client] : await self.clients.matchAll({ type: 'window' })
+  const reply = await Promise.any(pages.map(async page => {
+    const answer = await askPage(page, message)
+    if (answer.status === 404) throw new Error('not the owner')
+    return answer
+  })).catch(() => ({ status: 404 }))
   return new Response(reply.body ?? null, { status: reply.status, headers: reply.headers })
 }
 

@@ -59,6 +59,8 @@ export const usePlaybackProgress = ({ supabase, videoPlayer, onMessage }) => {
     const player = videoPlayer.value
     // ended 事件會先清除進度；後續換頁或卸載時不可把片尾位置寫回去。
     if (player?.ended) return true
+    // 影片尚未載入時 currentTime 是 0，不可覆蓋既有進度。
+    if (!player || player.readyState < 1) return false
 
     const position = Number(player?.currentTime)
     if (!activeVideoId || !Number.isFinite(position) || position < 0) return false

@@ -25,7 +25,7 @@
         <video 
           v-if="episodeData?.tg_message_id"
           :key="episodeData.id"
-          :src="`${apiBaseUrl}/stream/${episodeData.tg_message_id}?is_secret=true`"
+          :src="videoSrc"
           ref="videoPlayer"
           controls preload="none"
           autoplay
@@ -42,6 +42,8 @@
           您的瀏覽器不支援 HTML5 影片播放。
         </video>
       </div>
+
+      <PlaybackMethodPanel :playback="playback" class="mb-6" />
 
       <!-- 💡 升級功能：觀看紀錄控制面板 (專為私密影片加入) -->
       <div class="flex flex-wrap items-center gap-3 bg-gray-800/50 p-4 rounded-lg border border-gray-700/50">
@@ -92,10 +94,12 @@ const {
 } = usePlaybackProgress({ supabase, videoPlayer, onMessage: showMessage })
 
 const {
-  apiBaseUrl,
+  videoSrc,
+  loadSource,
+  playback,
   handleLoadedMetadata,
   handleVideoError
-} = useVideoApiFailover({ videoPlayer, resumeProgress, onMessage: showMessage })
+} = usePlaybackSource({ videoPlayer, resumeProgress, onMessage: showMessage, secret: true })
 
 onMounted(async () => {
   try {
@@ -116,6 +120,7 @@ onMounted(async () => {
       throw new Error("找不到對應的 Telegram 影片 ID")
     }
 
+    loadSource(data.tg_message_id)
     await loadProgress(episodeId, `progress_secret_ep_${episodeId}`)
 
   } catch (err) {

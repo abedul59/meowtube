@@ -1,0 +1,117 @@
+<script setup>
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+
+const labels = { phone: '手機號碼（含國碼，例如 +886912345678）', code: 'Telegram 驗證碼', password: '兩步驟驗證密碼' }
+const types = { phone: 'tel', code: 'text', password: 'password' }
+const autocompletes = { phone: 'tel', code: 'one-time-code', password: 'current-password' }
+
+const telegram = useTelegramDirect()
+const { user, prompt, notice } = telegram
+const credentials = reactive({ apiId: '', apiHash: '' })
+const promptValue = ref('')
+const groups = ref([])
+const selected = reactive({ public: '', secret: '' })
+const busy = ref('')
+const errorMessage = ref('')
+const message = ref('')
+
+async function run(label, task) {
+  busy.value = label
+  errorMessage.value = ''
+  message.value = ''
+  try {
+    await task()
+  } catch (error) {
+    console.error(error)
+    errorMessage.value = describeTelegramError(error)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function loadGroups() {
+  busy.value = '正在讀取群組清單…'
+  groups.value = await telegram.listGroups()
+  for (const kind of ['public', 'secret']) selected[kind] = telegram.getGroup(kind)
+}
+
+const login = () => run('正在連接 Telegram…', async () => {
+  await telegram.login({ ...credentials })
+  await loadGroups()
+})
+
+function answer() {
+  const value = promptValue.value
+  promptValue.value = ''
+  telegram.submitPrompt(value)
+}
+
+const logout = () => run('正在登出…', async () => {
+  const loggedOut = await telegram.logout()
+  groups.value = []
+  Object.assign(credentials, { apiId: '', apiHash: '' })
+  message.value = loggedOut
+    ? '已登出，並清除這台裝置的登入資料。'
+    : '已清除這台裝置的資料，但 Telegram 登出失敗。請到 Telegram App 的「設定 → 裝置」移除 MeowTube。'
+})
+
+onMounted(async () => {
+  Object.assign(credentials, telegram.savedCredentials() ?? {})
+  if (telegram.hasSavedLogin()) {
+    await run('正在使用已儲存的登入資料…', async () => {
+      await telegram.connectSaved()
+      await loadGroups()
+    })
+  }
+})
+onBeforeUnmount(telegram.cancelPrompt)
+</script>
+
+<template>
+  <div class="space-y-3 text-white" data-test="telegram-login">
+    <form v-if="prompt" class="space-y-3" @submit.prevent="answer">
+      <label class="block space-y-1 text-sm"><span>{{ labels[prompt] }}</span>
+        <input :key="prompt" v-model.trim="promptValue" required class="field" :type="types[prompt]"
+          :inputmode="prompt === 'code' ? 'numeric' : undefined" :autocomplete="autocompletes[prompt]">
+      </label>
+      <button class="action">送出</button>
+    </form>
+
+    <template v-else-if="user">
+      <p class="text-sm">✅ 已登入：{{ user.displayName }}。下次開啟會自動登入。</p>
+      <label v-for="(name, kind) in { public: '一般影片的群組', secret: '私密影片的群組（沒有可不選）' }" :key="kind" class="block space-y-1 text-sm">
+        <span>{{ name }}</span>
+        <select v-model="selected[kind]" class="field" :data-test="`group-${kind}`" @change="telegram.setGroup(kind, selected[kind])">
+          <option value="">請選擇群組</option>
+          <option v-for="group in groups" :key="group.id" :value="String(group.id)">{{ group.name }}</option>
+        </select>
+      </label>
+      <button type="button" class="rounded-lg border border-gray-500 px-3 py-2 text-sm" :disabled="!!busy" @click="logout">
+        登出並清除這台裝置的登入資料
+      </button>
+    </template>
+
+    <form v-else class="space-y-3" @submit.prevent="login">
+      <p class="text-sm text-gray-300">
+        每台裝置只需登入一次。API_ID 和 API_HASH 與 Render 的設定相同。登入資料只存在這台裝置，請勿在別人的裝置登入。
+      </p>
+      <label class="block space-y-1 text-sm"><span>API_ID</span>
+        <input v-model.trim="credentials.apiId" required inputmode="numeric" pattern="[0-9]+" autocomplete="off" class="field">
+      </label>
+      <label class="block space-y-1 text-sm"><span>API_HASH</span>
+        <input v-model.trim="credentials.apiHash" required type="password" autocomplete="off" class="field">
+      </label>
+      <button class="action" :disabled="!!busy">登入 Telegram</button>
+    </form>
+
+    <p v-if="busy && !prompt" role="status" class="text-sm text-gray-300">{{ busy }}</p>
+    <p v-if="notice || message" role="status" class="text-sm text-emerald-200">{{ notice || message }}</p>
+    <p v-if="errorMessage" role="alert" class="break-words text-sm text-red-300">{{ errorMessage }}</p>
+  </div>
+</template>
+
+<style scoped>
+.field { width: 100%; border: 1px solid #6b7280; border-radius: .5rem; background: #111827; padding: .65rem .75rem; font-size: 1rem; }
+.action { border-radius: .5rem; background: #34d399; padding: .65rem 1rem; font-weight: 700; color: #111827; }
+.action:disabled { opacity: .45; }
+</style>

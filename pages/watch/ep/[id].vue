@@ -17,7 +17,7 @@
             <!-- 確保切換集數時能重置播放器 -->
             <video 
               :key="episode.id"
-              :src="`${apiBaseUrl}/stream/${episode.tg_message_id}`"
+              :src="videoSrc"
               ref="videoPlayer"
               controls preload="none"
               autoplay 
@@ -42,6 +42,8 @@
               />
             </video>
           </div>
+
+          <PlaybackMethodPanel :playback="playback" />
 
           <!-- 觀看紀錄控制面板 -->
           <div class="flex flex-wrap items-center gap-3 bg-gray-800/50 p-3 rounded-lg border border-gray-700/50">
@@ -139,22 +141,23 @@ const {
 } = usePlaybackProgress({ supabase, videoPlayer, onMessage: showMessage })
 
 const {
-  apiBaseUrl,
-  resetApiFailover,
+  videoSrc,
+  loadSource,
+  playback,
   handleLoadedMetadata,
   handleVideoError
-} = useVideoApiFailover({ videoPlayer, resumeProgress, onMessage: showMessage })
+} = usePlaybackSource({ videoPlayer, resumeProgress, onMessage: showMessage })
 
 const fetchEpisodeData = async () => {
   try {
     loading.value = true
-    resetApiFailover()
     const epId = route.params.id
 
     // 1. 取得影片與影集資訊
     const { data: epData, error: epError } = await supabase.from('episodes').select('*, series(*)').eq('id', epId).single()
     if (epError) throw epError
     episode.value = epData
+    loadSource(epData.tg_message_id)
 
     // 2. 取得同季選單
     if (epData.series_id) {

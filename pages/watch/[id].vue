@@ -14,7 +14,7 @@
         <div class="relative pt-[56.25%] bg-black rounded-xl overflow-hidden shadow-2xl border border-gray-800">
           <video 
             :key="movie.id"
-            :src="`${apiBaseUrl}/stream/${movie.tg_message_id}`"
+            :src="videoSrc"
             ref="videoPlayer"
             controls preload="none"
             autoplay 
@@ -39,6 +39,8 @@
             />
           </video>
         </div>
+
+        <PlaybackMethodPanel :playback="playback" />
 
         <!-- 觀看紀錄控制面板 -->
         <div class="flex flex-wrap items-center gap-3 bg-gray-800/50 p-3 rounded-lg border border-gray-700/50">
@@ -104,10 +106,12 @@ const {
 } = usePlaybackProgress({ supabase, videoPlayer, onMessage: showMessage })
 
 const {
-  apiBaseUrl,
+  videoSrc,
+  loadSource,
+  playback,
   handleLoadedMetadata,
   handleVideoError
-} = useVideoApiFailover({ videoPlayer, resumeProgress, onMessage: showMessage })
+} = usePlaybackSource({ videoPlayer, resumeProgress, onMessage: showMessage })
 
 const fetchMovieData = async () => {
   try {
@@ -118,6 +122,7 @@ const fetchMovieData = async () => {
     const { data, error } = await supabase.from('movies').select('*').eq('id', movieId).single()
     if (error) throw error
     movie.value = data
+    loadSource(data.tg_message_id)
 
     await loadProgress(movieId, `progress_movie_${movieId}`)
 

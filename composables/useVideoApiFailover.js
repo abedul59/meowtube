@@ -1,9 +1,10 @@
 import { nextTick, ref } from 'vue'
 import { getApiUrlsByPriority } from '~/utils/apiManager'
 
-export const useVideoApiFailover = ({ videoPlayer, resumeProgress, onMessage }) => {
+export const useVideoApiFailover = ({ videoPlayer, resumeProgress, onMessage, onExhausted }) => {
   const apiUrls = getApiUrlsByPriority()
   const apiBaseUrl = ref(apiUrls[0])
+  const lineNumber = ref(1)
 
   let currentApiIndex = 0
   let retryPosition = 0
@@ -11,9 +12,16 @@ export const useVideoApiFailover = ({ videoPlayer, resumeProgress, onMessage }) 
 
   const resetApiFailover = () => {
     currentApiIndex = 0
+    lineNumber.value = 1
     apiBaseUrl.value = apiUrls[0]
     retryPosition = 0
     isSwitching = false
+  }
+
+  // 換來源前記住目前位置，載入後從同一處繼續。
+  const rememberPosition = () => {
+    const currentPosition = Number(videoPlayer.value?.currentTime)
+    if (Number.isFinite(currentPosition) && currentPosition > retryPosition) retryPosition = currentPosition
   }
 
   const handleLoadedMetadata = () => {
@@ -33,20 +41,18 @@ export const useVideoApiFailover = ({ videoPlayer, resumeProgress, onMessage }) 
   const handleVideoError = async () => {
     if (isSwitching) return
 
-    const player = videoPlayer.value
-    const currentPosition = Number(player?.currentTime)
-    if (Number.isFinite(currentPosition) && currentPosition > retryPosition) {
-      retryPosition = currentPosition
-    }
+    rememberPosition()
 
     if (currentApiIndex >= apiUrls.length - 1) {
-      onMessage?.('❌ 三個播放線路目前都無法使用，請稍後再試')
+      if (onExhausted) onExhausted()
+      else onMessage?.('❌ 所有播放線路目前都無法使用，請稍後再試')
       return
     }
 
     isSwitching = true
     const failedLine = currentApiIndex + 1
     currentApiIndex += 1
+    lineNumber.value = currentApiIndex + 1
     apiBaseUrl.value = apiUrls[currentApiIndex]
     onMessage?.(`⚠️ 線路 ${failedLine} 無法播放，正在嘗試線路 ${currentApiIndex + 1}…`)
 
@@ -61,6 +67,8 @@ export const useVideoApiFailover = ({ videoPlayer, resumeProgress, onMessage }) 
 
   return {
     apiBaseUrl,
+    lineNumber,
+    rememberPosition,
     resetApiFailover,
     handleLoadedMetadata,
     handleVideoError
