@@ -191,14 +191,7 @@ import { useRouter } from 'vue-router'
 const router = useRouter()
 const supabase = useSupabaseClient()
 
-// 從工具函式獲取自動分流的 API 網址
-const getActiveApiUrl = () => {
-  const today = new Date().getDate();
-  if (today <= 15) return 'https://meowtube-api-lawxstudent168.onrender.com';
-  return 'https://meowtube-api-10n0.onrender.com';
-}
-
-const API_BASE_URL = getActiveApiUrl()
+const { uploadVideo } = useVideoStorage()
 
 const isUploading = ref(false)
 const uploadStatus = ref('')
@@ -306,7 +299,7 @@ const handleCreateSeries = async () => {
 
 const onFileChange = (e) => {
   // 將選取的檔案轉換為陣列並按檔名排序
-  const selectedFiles = Array.from(e.target.files).sort((a, b) => a.name.localeCompare(b.name))
+  const selectedFiles = Array.from(e.target.files).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
   
   if (selectedFiles.length > 0) {
     uploadForm.value.files = selectedFiles
@@ -333,12 +326,13 @@ const handleUpload = async () => {
   try {
     isUploading.value = true
     statusType.value = 'info'
-    const totalFiles = uploadForm.value.files.length
+    const files = uploadForm.value.files
+    const totalFiles = files.length
     let currentEpisodeNumber = uploadForm.value.episode // 紀錄當前遞增的集數
 
     // 迴圈處理每一個檔案
     for (let i = 0; i < totalFiles; i++) {
-      const currentFile = uploadForm.value.files[i]
+      const currentFile = files[i]
       uploadProgress.value = `${i + 1}/${totalFiles}`
       uploadStatus.value = `正在上傳第 ${i + 1} 個檔案至 Telegram (請保持網頁開啟)...`
       
@@ -347,37 +341,19 @@ const handleUpload = async () => {
         ? currentFile.name.replace(/\.[^/.]+$/, "") 
         : uploadForm.value.title
 
-      const formData = new FormData()
-      formData.append('file', currentFile)
-      formData.append('title', fileTitle)
-      formData.append('is_secret', uploadForm.value.isSecret) 
-
-      const response = await fetch(`${API_BASE_URL}/upload`, {
-        method: 'POST',
-        body: formData
+      const isEpisode = uploadForm.value.type === 'episode'
+      const { value, method } = await uploadVideo(currentFile, {
+        title: fileTitle,
+        caption: isEpisode ? `📺 影集 - S${uploadForm.value.season}E${currentEpisodeNumber} ${fileTitle}` : `🎬 ${fileTitle}`,
+        secret: uploadForm.value.isSecret,
+        onProgress: (uploaded, total) => {
+          uploadStatus.value = `🟢 直連 Telegram 上傳第 ${i + 1} 個檔案：${Math.floor(uploaded / total * 100)}%（請保持網頁開啟）`
+        },
+        onFallback: reason => { uploadStatus.value = `🟠 ${reason} 改用原本的 API 上傳中，請保持網頁開啟…` }
       })
+      const finalMessageId = String(value)
 
-      if (!response.ok) {
-        // 安全地解析錯誤訊息
-        const errData = await response.json().catch(() => ({}))
-        throw new Error(errData.detail || `檔案 ${currentFile.name} API 上傳失敗 (HTTP 狀態碼: ${response.status})`)
-      }
-
-      const result = await response.json()
-      
-      // 💡 [修復重點]：安全地抓取 ID，並防止 undefined 錯誤
-      // 同時兼容 tg_message_id, message_id 或 id 等不同的回傳命名
-      const rawMsgId = result.tg_message_id || result.message_id || result.id
-      
-      if (rawMsgId === undefined || rawMsgId === null) {
-        console.error('API 回傳內容異常:', result)
-        throw new Error(`無法從 API 取得 Telegram Message ID。後端回傳內容: ${JSON.stringify(result)}`)
-      }
-      
-      // 安全轉型為字串
-      const finalMessageId = String(rawMsgId)
-
-      uploadStatus.value = `檔案 ${i + 1} Telegram 上傳成功，寫入資料庫...`
+      uploadStatus.value = `檔案 ${i + 1} 上傳成功（${method === 'direct' ? '🟢 新的方式' : '🟠 原本的方式'}，訊息編號 ${finalMessageId}），寫入資料庫...`
 
       const targetMoviesTable = uploadForm.value.isSecret ? 'secret_movies' : 'movies'
       const targetEpisodesTable = uploadForm.value.isSecret ? 'secret_episodes' : 'episodes'
@@ -399,7 +375,10 @@ const handleUpload = async () => {
         })
         if (dbError) throw dbError
         currentEpisodeNumber++ // 成功後集數遞增
+        uploadForm.value.episode = currentEpisodeNumber
       }
+      // 已完成的從清單移除，中途失敗後重試不會重複上傳。
+      uploadForm.value.files = files.slice(i + 1)
     }
 
     uploadStatus.value = uploadForm.value.isSecret ? '🔞 所有私密影片發布成功！' : '✅ 所有影片發布成功！'

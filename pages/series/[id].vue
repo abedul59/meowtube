@@ -81,7 +81,7 @@ import { useRoute } from 'vue-router'
 
 const route = useRoute()
 const supabase = useSupabaseClient()
-const API_BASE_URL = 'https://lawxstudents168-meowtube-api.hf.space'
+const { deleteVideosOrConfirm } = useVideoStorage()
 
 // 💡 讀取在首頁設定的全域狀態！
 const isAdmin = useState('isAdmin', () => false)
@@ -120,9 +120,7 @@ const currentSeasonEpisodes = computed(() => {
 const handleDeleteEp = async (dbId, tgMessageId) => {
   if (!confirm('⚠️ 確定刪除這集影片嗎？(將同步銷毀 TG 雲端檔案)')) return
   try {
-    if (tgMessageId) {
-      await fetch(`${API_BASE_URL}/delete/${tgMessageId}`, { method: 'DELETE' }).catch(() => console.warn('TG 刪除失敗'))
-    }
+    if (!await deleteVideosOrConfirm([tgMessageId])) return
     const { error } = await supabase.from('episodes').delete().eq('id', dbId)
     if (error) throw error
 
