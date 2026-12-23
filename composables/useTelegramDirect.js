@@ -18,6 +18,7 @@ const prompt = ref(null) // 'phone' | 'code' | 'password'
 const notice = ref('')
 const downloadedBytes = ref(0)
 const streamError = ref('')
+const shared = shallowRef(null) // 網站設定的機器人；沒有設定時為 null
 
 let client = null
 let storage = null
@@ -50,6 +51,8 @@ export function describeTelegramError(error) {
     API_ID_INVALID: 'API_ID 或 API_HASH 不正確。',
     PHONE_NUMBER_INVALID: '手機號碼格式不正確，請包含國碼。',
     PHONE_NUMBER_BANNED: '這個手機號碼已被 Telegram 停用。',
+    ACCESS_TOKEN_INVALID: '機器人的 Token 不正確，請檢查 Vercel 設定。',
+    ACCESS_TOKEN_EXPIRED: '機器人的 Token 已失效，請更新 Vercel 設定。',
     AUTH_KEY_DUPLICATED: 'Telegram 登入已失效，請重新登入。'
   }
   return known[error.text] ?? error.message ?? String(error)
@@ -91,11 +94,19 @@ function cancelPrompt() {
   promptAnswer = null
 }
 
-async function openClient({ apiId, apiHash }, interactive) {
+// 網站若已設定機器人，所有裝置都用它，不必個別登入。
+async function loadShared() {
+  if (shared.value) return
+  const config = await $fetch('/api/telegram-config')
+  if (config.configured) shared.value = config
+}
+
+async function openClient({ apiId, apiHash, botToken }, interactive) {
   await acquireLock()
   try {
     const { IdbStorage, TelegramClient } = await import('@mtcute/web')
-    storage = new IdbStorage(DB_NAME)
+    // 每台裝置各自取得連線金鑰，因此可以同時使用同一個機器人。
+    storage = new IdbStorage(botToken ? `meowtube-bot-${botToken.split(':')[0]}` : DB_NAME)
     client = new TelegramClient({
       apiId: Number(apiId),
       apiHash,
@@ -103,7 +114,7 @@ async function openClient({ apiId, apiHash }, interactive) {
       disableUpdates: true,
       initConnectionOptions: { deviceModel: 'MeowTube' }
     })
-    const me = await client.start({
+    const me = await client.start(botToken ? { botToken } : {
       phone: () => {
         if (interactive) return ask('phone')
         throw needLoginError()
@@ -122,8 +133,10 @@ async function openClient({ apiId, apiHash }, interactive) {
     })
     // 函式庫會把帳號所屬機房等資料留在記憶體；不立即寫入，重新整理後就得再次登入。
     await storage.driver.save()
-    localStorage.setItem(CREDENTIALS_KEY, JSON.stringify({ apiId, apiHash }))
-    localStorage.removeItem(DRAFT_KEY)
+    if (!botToken) {
+      localStorage.setItem(CREDENTIALS_KEY, JSON.stringify({ apiId, apiHash }))
+      localStorage.removeItem(DRAFT_KEY)
+    }
     navigator.storage?.persist?.().catch(() => {})
     user.value = me
   } catch (error) {
@@ -144,7 +157,8 @@ function connect(credentials, interactive) {
 // 使用已保存的登入資料連線，不會跳出輸入畫面。
 async function connectSaved() {
   if (user.value) return
-  const credentials = readJson(CREDENTIALS_KEY)
+  await loadShared()
+  const credentials = shared.value ?? readJson(CREDENTIALS_KEY)
   if (!credentials) throw needLoginError()
   await withTimeout(connect(credentials, false), '連接 Telegram 逾時，請檢查網路。')
 }
@@ -165,8 +179,18 @@ async function listGroups() {
   return groups
 }
 
+// 供後台確認機器人讀得到群組。
+async function getGroupName(kind) {
+  const id = shared.value.groups[kind]
+  return id ? (await client.getChat(id)).displayName : null
+}
+
 async function getVideo(groupId, messageId) {
-  const [message] = await client.getMessages(groupId, [messageId]).catch(async () => {
+  const [message] = await client.getMessages(groupId, [messageId]).catch(async error => {
+    if (shared.value) {
+      console.error(error)
+      throw new Error('機器人讀不到影片群組，請確認它已加入群組並設為管理員，且群組 ID 正確。')
+    }
     await listGroups() // 群組資料可能尚未保存，重新取得後再試一次。
     return client.getMessages(groupId, [messageId])
   })
@@ -179,7 +203,8 @@ async function getVideo(groupId, messageId) {
 async function openVideo(messageId, { secret = false } = {}) {
   await prepareWorker()
   await connectSaved()
-  const groupId = Number(localStorage.getItem(GROUP_KEYS[secret ? 'secret' : 'public']))
+  const kind = secret ? 'secret' : 'public'
+  const groupId = Number(shared.value ? shared.value.groups[kind] : localStorage.getItem(GROUP_KEYS[kind]))
   if (!groupId) {
     throw Object.assign(new Error(`尚未選擇存放${secret ? '私密' : '一般'}影片的群組，請到後台設定。`), { needsSetup: true })
   }
@@ -277,12 +302,11 @@ async function logout() {
 // 瀏覽器直連 Telegram。登入資料只保存在這台裝置。
 export function useTelegramDirect() {
   return {
-    user, prompt, notice, downloadedBytes, streamError,
-    hasSavedLogin: () => !!readJson(CREDENTIALS_KEY),
+    user, prompt, notice, downloadedBytes, streamError, shared,
     savedCredentials: () => readJson(CREDENTIALS_KEY) ?? readJson(DRAFT_KEY),
     getGroup: kind => localStorage.getItem(GROUP_KEYS[kind]) ?? '',
     setGroup: (kind, id) => localStorage.setItem(GROUP_KEYS[kind], id),
     closeVideo: () => { source = null },
-    connectSaved, login, submitPrompt, cancelPrompt, listGroups, openVideo, logout
+    connectSaved, login, submitPrompt, cancelPrompt, listGroups, getGroupName, openVideo, logout
   }
 }

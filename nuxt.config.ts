@@ -10,7 +10,8 @@ export default defineNuxtConfig({
   runtimeConfig: {
     theaterPassword: '',
     theaterSessionKey: '',
-    themeSupabaseSecretKey: ''
+    themeSupabaseSecretKey: '',
+    telegram: { apiId: '', apiHash: '', botToken: '', publicGroupId: '', secretGroupId: '' }
   },
   app: {
     head: {
