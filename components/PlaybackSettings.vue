@@ -27,6 +27,8 @@ onMounted(() => { mode.value = getMode() })
       <TelegramLogin />
     </div>
 
+    <PlaybackComparison />
+
     <NuxtLink to="/direct-test" class="inline-block text-sm underline">打開比較測試頁</NuxtLink>
   </section>
 </template>

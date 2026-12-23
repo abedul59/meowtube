@@ -1,6 +1,6 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 
-const RENDER_PATIENCE_MS = 20_000
+const DIRECT_PATIENCE_MS = 20_000
 
 // 決定影片來源：原本的 Render 線路，或瀏覽器直連 Telegram。
 export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secret = false }) {
@@ -17,7 +17,6 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
   let mode = 'auto'
   let request = 0
   let patienceTimer = null
-  let directTried = false
 
   const {
     apiBaseUrl, lineNumber, rememberPosition, resetApiFailover, handleLoadedMetadata, handleVideoError: tryNextLine
@@ -26,8 +25,9 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
     resumeProgress,
     onMessage,
     onExhausted: () => {
-      if (mode === 'auto' && !directTried) void useDirect('原本的線路都無法使用。')
-      else status.value = '原本的線路目前都無法使用，請稍後再試。'
+      status.value = mode === 'auto'
+        ? '新的方式和原本的線路目前都無法使用，請稍後再試。'
+        : '原本的線路目前都無法使用，請稍後再試。'
     }
   })
 
@@ -48,33 +48,26 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
     videoPlayer.value?.play().catch(() => {}) // 瀏覽器可能要求使用者自行按播放。
   }
 
-  // reason 有值表示自動切換；此時若原本的方式先恢復播放，就不切換。
-  async function useDirect(reason = '') {
+  async function useDirect() {
     if (switching.value) return
     const current = ++request
-    directTried = true
     switching.value = true
     needsSetup.value = false
-    stopWaiting()
-    status.value = `${reason}正在連接 Telegram…`
+    status.value = '正在連接 Telegram…'
+    startWaiting()
     try {
       const video = await telegram.openVideo(messageId.value, { secret })
       if (current !== request) return
-      const player = videoPlayer.value
-      if (reason && method.value === 'render' && player && !player.error && !player.paused && player.readyState >= 3) {
-        status.value = ''
-        return
-      }
       rememberPosition()
       directUrl.value = video.url
       method.value = 'direct'
-      status.value = reason ? `${reason}已自動改用新的方式。` : ''
+      status.value = ''
       await restartPlayer()
     } catch (error) {
       if (current !== request) return
       console.error('直連 Telegram 失敗:', error)
-      needsSetup.value = !!error.needsSetup
-      status.value = `${reason}新的方式無法使用：${describeTelegramError(error)}`
+      stopWaiting()
+      directFailed(`新的方式無法使用：${describeTelegramError(error)}`, !!error.needsSetup)
     } finally {
       if (current === request) switching.value = false
     }
@@ -82,6 +75,7 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
 
   async function useRender() {
     request++
+    stopWaiting()
     switching.value = false
     needsSetup.value = false
     status.value = ''
@@ -89,6 +83,14 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
     rememberPosition()
     method.value = 'render'
     await restartPlayer()
+  }
+
+  // 「兩者並用」時改用原本的方式；若原本的方式正在播放（手動切換失敗），則維持不動。
+  function directFailed(reason, setup = false) {
+    const shouldFallBack = mode === 'auto' && method.value === 'direct'
+    if (shouldFallBack) void useRender()
+    status.value = shouldFallBack ? `${reason} 已自動改用原本的方式。` : reason
+    needsSetup.value = setup
   }
 
   // 載入新影片，依後台設定選擇播放方式。
@@ -99,29 +101,29 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
     mode = getMode()
     messageId.value = id
     directUrl.value = ''
-    directTried = false
     switching.value = false
     needsSetup.value = false
     status.value = ''
-    method.value = mode === 'direct' ? 'direct' : 'render'
-    if (mode === 'direct') void useDirect()
+    method.value = mode === 'render' ? 'render' : 'direct'
+    if (method.value === 'direct') void useDirect()
   }
 
   function handleVideoError() {
     if (method.value === 'render') return tryNextLine()
+    stopWaiting()
     const detail = telegram.streamError.value || videoPlayer.value?.error?.message || '瀏覽器無法讀取或解碼影片'
-    status.value = `新的方式播放失敗：${detail}`
+    directFailed(`新的方式播放失敗：${detail}`)
   }
 
-  // 原本的方式持續載入但播不出來（例如 Render 正在喚醒）時，改用新的方式。
+  // 新的方式連不上，或持續載入卻播不出來時，改用原本的方式。
   function startWaiting() {
-    if (mode !== 'auto' || method.value !== 'render' || directTried || patienceTimer) return
+    if (mode !== 'auto' || method.value !== 'direct' || patienceTimer) return
     patienceTimer = setTimeout(() => {
       patienceTimer = null
       const player = videoPlayer.value
-      const isStuck = player && player.networkState === 2 && player.readyState < 3
-      if (isStuck && method.value === 'render') void useDirect('原本的方式超過 20 秒沒有回應。')
-    }, RENDER_PATIENCE_MS)
+      const isStuck = switching.value || (player && player.networkState === 2 && player.readyState < 3)
+      if (isStuck && method.value === 'direct') directFailed('新的方式超過 20 秒沒有回應。')
+    }, DIRECT_PATIENCE_MS)
   }
 
   const waitEvents = ['loadstart', 'play', 'waiting']
@@ -144,6 +146,6 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
     loadSource,
     handleLoadedMetadata,
     handleVideoError,
-    playback: reactive({ method, lineNumber, status, needsSetup, switching, useDirect: () => useDirect(), useRender })
+    playback: reactive({ method, lineNumber, status, needsSetup, switching, useDirect, useRender })
   }
 }
