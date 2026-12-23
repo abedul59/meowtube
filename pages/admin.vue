@@ -13,6 +13,7 @@
       </div>
 
       <FestivalThemeSettings />
+      <DirectTestSettings />
 
       <!-- ========================================== -->
       <!-- 區塊 1：建立新影集系列 -->
