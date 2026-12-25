@@ -6,7 +6,7 @@ const rows = [
   { topic: '開始播放', direct: '不需等待喚醒', render: '閒置 15 分鐘會休眠，喚醒約需 1 分鐘' },
   { topic: '使用前設定', direct: '設定一次機器人；未設定時每台裝置各登入一次', render: '各主機分別設定與更新' },
   { topic: '瀏覽器需求', direct: '需要較新的瀏覽器；無痕模式可能無法使用', render: '一般瀏覽器都可使用' },
-  { topic: '同時使用', direct: '每台裝置一次限一個分頁', render: '不限分頁' },
+  { topic: '同時使用', direct: '每台裝置一次限一個分頁，新開的分頁會接手', render: '不限分頁' },
   { topic: '上傳影片', direct: '單檔上限 2 GB，直接傳到 Telegram', render: '需要 API 支援；目前的 API 程式沒有上傳功能' },
   { topic: '投放到電視', direct: '可能無法使用', render: '較可能可用，視裝置而定' },
   { topic: '安全性', direct: '需要進站密碼；知道密碼的人可能取得機器人 Token', render: '沒有驗證，知道 API 網址的人就能看影片' },

@@ -23,12 +23,33 @@ export function createRangeSource({ size, mimeType, fetchBlock }) {
     if (block) {
       blocks.delete(index)
     } else {
-      block = fetchBlock(index * BLOCK_SIZE, BLOCK_SIZE)
-      block.catch(() => blocks.delete(index))
+      const controller = new AbortController()
+      const created = { controller, waiting: 0, done: false }
+      created.bytes = fetchBlock(index * BLOCK_SIZE, BLOCK_SIZE, controller.signal)
+      created.bytes.then(() => { created.done = true }, () => {
+        if (blocks.get(index) === created) blocks.delete(index)
+      })
+      block = created
     }
     blocks.set(index, block)
-    while (blocks.size > MAX_CACHED_BLOCKS) blocks.delete(blocks.keys().next().value)
+    while (blocks.size > MAX_CACHED_BLOCKS) drop(blocks.keys().next().value)
     return block
+  }
+
+  function drop(index) {
+    blocks.get(index).controller.abort()
+    blocks.delete(index)
+  }
+
+  // 跳轉後，取消已經用不到的預先下載，讓新位置優先。
+  function dropUnneeded(first, last) {
+    for (const [index, block] of blocks) {
+      if (!block.done && !block.waiting && (index < first || index > last)) drop(index)
+    }
+  }
+
+  function dispose() {
+    for (const index of [...blocks.keys()]) drop(index)
   }
 
   // 每次最多回傳一個區塊；瀏覽器會依 Content-Range 自動要求下一段。
@@ -39,10 +60,13 @@ export function createRangeSource({ size, mimeType, fetchBlock }) {
     const index = Math.floor(range.start / BLOCK_SIZE)
     const blockStart = index * BLOCK_SIZE
     const end = Math.min(range.end, blockStart + BLOCK_SIZE - 1)
-    const pending = getBlock(index)
-    for (let i = index + 1; i <= Math.min(index + READ_AHEAD_BLOCKS, lastBlock); i++) getBlock(i)
+    const last = Math.min(index + READ_AHEAD_BLOCKS, lastBlock)
+    dropUnneeded(index, last)
+    const block = getBlock(index)
+    block.waiting++
+    for (let i = index + 1; i <= last; i++) getBlock(i)
 
-    const bytes = await pending
+    const bytes = await block.bytes.finally(() => { block.waiting-- })
     if (bytes.length < end - blockStart + 1) throw new Error('Telegram 回傳的影片資料不完整')
     return {
       status: 206,
@@ -57,5 +81,5 @@ export function createRangeSource({ size, mimeType, fetchBlock }) {
     }
   }
 
-  return { respond }
+  return { respond, dispose }
 }

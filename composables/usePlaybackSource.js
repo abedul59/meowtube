@@ -1,6 +1,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 
-const DIRECT_PATIENCE_MS = 20_000
+const PATIENCE_MS = 20_000
+const PREPARE_RENDER_MS = 6_000
 
 // 決定影片來源：原本的 Render 線路，或瀏覽器直連 Telegram。
 export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secret = false }) {
@@ -17,9 +18,12 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
   let mode = 'auto'
   let request = 0
   let patienceTimer = null
+  let prepareTimer = null
+  let videoId = null
 
   const {
-    apiBaseUrl, lineNumber, rememberPosition, resetApiFailover, handleLoadedMetadata, handleVideoError: tryNextLine
+    apiBaseUrl, lineNumber, rememberPosition, resetApiFailover, prepareLine, openLine, markLineWorking,
+    handleLoadedMetadata, tryNextLine
   } = useVideoApiFailover({
     videoPlayer,
     resumeProgress,
@@ -33,13 +37,20 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
 
   const videoSrc = computed(() => {
     if (method.value === 'direct') return directUrl.value || undefined
-    if (method.value !== 'render' || !messageId.value) return undefined
+    if (method.value !== 'render' || !messageId.value || !apiBaseUrl.value) return undefined
     return `${apiBaseUrl.value}/stream/${messageId.value}${secret ? '?is_secret=true' : ''}`
   })
 
   function stopWaiting() {
     clearTimeout(patienceTimer)
+    clearTimeout(prepareTimer)
     patienceTimer = null
+  }
+
+  // 停止背景下載，避免占用後續影片的頻寬。
+  function closeDirect() {
+    if (videoId) telegram.closeVideo(videoId)
+    videoId = null
   }
 
   async function restartPlayer() {
@@ -57,7 +68,8 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
     startWaiting()
     try {
       const video = await telegram.openVideo(messageId.value, { secret })
-      if (current !== request) return
+      if (current !== request) return telegram.closeVideo(video.id)
+      videoId = video.id
       rememberPosition()
       directUrl.value = video.url
       method.value = 'direct'
@@ -81,12 +93,18 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
     status.value = ''
     resetApiFailover()
     rememberPosition()
+    closeDirect()
     method.value = 'render'
-    await restartPlayer()
+    await openLine()
   }
 
   // 「兩者並用」時改用原本的方式；若原本的方式正在播放（手動切換失敗），則維持不動。
   function directFailed(reason, setup = false) {
+    if (telegram.takenOver.value) {
+      videoPlayer.value?.pause()
+      status.value = '已改由另一個分頁播放。要在這裡繼續，請重新整理頁面。'
+      return
+    }
     const shouldFallBack = mode === 'auto' && method.value === 'direct'
     if (shouldFallBack) void useRender()
     status.value = shouldFallBack ? `${reason} 已自動改用原本的方式。` : reason
@@ -98,6 +116,7 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
     request++
     stopWaiting()
     resetApiFailover()
+    closeDirect()
     mode = getMode()
     messageId.value = id
     directUrl.value = ''
@@ -105,7 +124,7 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
     needsSetup.value = false
     status.value = ''
     method.value = mode === 'render' ? 'render' : 'direct'
-    if (method.value === 'direct') void useDirect()
+    void (method.value === 'direct' ? useDirect() : openLine())
   }
 
   function handleVideoError() {
@@ -115,30 +134,38 @@ export function usePlaybackSource({ videoPlayer, resumeProgress, onMessage, secr
     directFailed(`新的方式播放失敗：${detail}`)
   }
 
-  // 新的方式連不上，或持續載入卻播不出來時，改用原本的方式。
+  // 連不上，或持續載入卻播不出來時，換下一個來源。先提早喚醒 Render，縮短切換時間。
   function startWaiting() {
-    if (mode !== 'auto' || method.value !== 'direct' || patienceTimer) return
+    if (patienceTimer || (method.value === 'direct' && mode !== 'auto')) return
+    if (method.value === 'direct') prepareTimer = setTimeout(prepareLine, PREPARE_RENDER_MS)
     patienceTimer = setTimeout(() => {
       patienceTimer = null
       const player = videoPlayer.value
       const isStuck = switching.value || (player && player.networkState === 2 && player.readyState < 3)
-      if (isStuck && method.value === 'direct') directFailed('新的方式超過 20 秒沒有回應。')
-    }, DIRECT_PATIENCE_MS)
+      if (!isStuck) return
+      if (method.value === 'direct') directFailed('新的方式超過 20 秒沒有回應。')
+      else void tryNextLine()
+    }, PATIENCE_MS)
+  }
+
+  function handleReady() {
+    stopWaiting()
+    if (method.value === 'render') markLineWorking()
   }
 
   const waitEvents = ['loadstart', 'play', 'waiting']
   const readyEvents = ['playing', 'canplay']
   watch(videoPlayer, (player, previous) => {
     for (const name of waitEvents) previous?.removeEventListener(name, startWaiting)
-    for (const name of readyEvents) previous?.removeEventListener(name, stopWaiting)
+    for (const name of readyEvents) previous?.removeEventListener(name, handleReady)
     for (const name of waitEvents) player?.addEventListener(name, startWaiting)
-    for (const name of readyEvents) player?.addEventListener(name, stopWaiting)
+    for (const name of readyEvents) player?.addEventListener(name, handleReady)
   }, { flush: 'post' })
 
   onBeforeUnmount(() => {
     request++
     stopWaiting()
-    telegram.closeVideo()
+    closeDirect()
   })
 
   return {

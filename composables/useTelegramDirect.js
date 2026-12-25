@@ -10,7 +10,11 @@ const OLD_SW_URL = '/direct-test-sw.js'
 const SW_URL = '/telegram-stream-sw.js'
 const STREAM_PREFIX = '/telegram-stream/'
 const LOCK_NAME = 'meowtube-telegram'
-const CONNECT_TIMEOUT_MS = 20_000
+const UPLOAD_LOCK_NAME = 'meowtube-telegram-upload'
+const CONNECT_TIMEOUT_MS = 15_000
+const STALL_MS = 8_000 // 這段時間內完全沒有收到資料，就視為連線已中斷
+const CLOSE_TIMEOUT_MS = 2_000
+const MAX_FLOOD_WAIT_S = 10
 const MAX_UPLOAD_BYTES = 2000 * 1024 * 1024
 
 // 整個分頁共用一條連線，換頁時不必重新連接。以下狀態只會在瀏覽器中變更。
@@ -19,15 +23,22 @@ const prompt = ref(null) // 'phone' | 'code' | 'password'
 const notice = ref('')
 const downloadedBytes = ref(0)
 const streamError = ref('')
+const takenOver = ref(false) // 另一個分頁已接手 Telegram 連線
 const shared = shallowRef(null) // 網站設定的機器人；沒有設定時為 null
 
 let client = null
 let storage = null
 let connecting = null
+let closing = null
+let reconnecting = null
+let epoch = 0
+let lastReplyAt = 0
 let promptAnswer = null
 let releaseLock = null
 let workerReady = null
 let source = null
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 const readJson = key => {
   try {
@@ -62,22 +73,45 @@ export function describeTelegramError(error) {
   return known[error.text] ?? error.message ?? String(error)
 }
 
-// 同一組登入若同時由兩個分頁連線，Telegram 可能使其失效，所以一次只允許一個分頁。
-function acquireLock() {
-  if (releaseLock || !navigator.locks) return Promise.resolve()
+function requestLock(options) {
   return new Promise((resolve, reject) => {
-    navigator.locks.request(LOCK_NAME, { signal: AbortSignal.timeout(5000) }, () => {
-      resolve()
-      return new Promise(release => { releaseLock = release })
-    }).catch(() => reject(new Error('另一個分頁正在使用 Telegram 連線，請先關閉那個分頁。')))
+    let held = false
+    navigator.locks.request(LOCK_NAME, options, lock => {
+      if (!lock) return resolve(false)
+      held = true
+      return new Promise(release => {
+        releaseLock = release
+        resolve(true)
+      })
+    }).catch(error => {
+      if (!held) return reject(error)
+      takenOver.value = true
+      releaseLock = null
+      void closeClient()
+    })
   })
 }
 
-async function closeClient() {
-  await client?.destroy().catch(() => {})
+// 每台裝置一次只由一個分頁連線。新開的分頁會接手，但不打斷上傳。
+async function acquireLock() {
+  if (releaseLock || !navigator.locks) return
+  if (await requestLock({ ifAvailable: true })) return
+  const { held } = await navigator.locks.query()
+  if (held.some(lock => lock.name === UPLOAD_LOCK_NAME)) throw new Error('另一個分頁正在上傳影片，請等上傳完成。')
+  await requestLock({ steal: true })
+}
+
+function closeClient() {
+  epoch++
+  const old = client
   client = null
-  releaseLock?.()
-  releaseLock = null
+  user.value = null
+  // 連線已中斷時，關閉動作可能不會結束，因此限制等待時間。
+  closing = Promise.race([Promise.resolve(old?.destroy()).catch(() => {}), sleep(CLOSE_TIMEOUT_MS)]).then(() => {
+    releaseLock?.()
+    releaseLock = null
+  })
+  return closing
 }
 
 const ask = kind => new Promise((resolve, reject) => {
@@ -106,9 +140,15 @@ async function loadShared() {
 }
 
 async function openClient({ apiId, apiHash, botToken }, interactive) {
-  await acquireLock()
+  await closing
+  const current = ++epoch
+  const ensureCurrent = () => {
+    if (current !== epoch) throw new Error('Telegram 連線已取消。')
+  }
   try {
+    await acquireLock()
     const { IdbStorage, TelegramClient } = await import('@mtcute/web')
+    ensureCurrent()
     // 每台裝置各自取得連線金鑰，因此可以同時使用同一個機器人。
     storage = new IdbStorage(botToken ? `meowtube-bot-${botToken.split(':')[0]}` : DB_NAME)
     client = new TelegramClient({
@@ -135,6 +175,7 @@ async function openClient({ apiId, apiHash, botToken }, interactive) {
         notice.value = type === 'code' ? '驗證碼錯誤，請重新輸入。' : '兩步驟驗證密碼錯誤，請重新輸入。'
       }
     })
+    ensureCurrent()
     // 函式庫會把帳號所屬機房等資料留在記憶體；不立即寫入，重新整理後就得再次登入。
     await storage.driver.save()
     if (!botToken) {
@@ -142,19 +183,25 @@ async function openClient({ apiId, apiHash, botToken }, interactive) {
       localStorage.removeItem(DRAFT_KEY)
     }
     navigator.storage?.persist?.().catch(() => {})
+    ensureCurrent()
     user.value = me
   } catch (error) {
     if (error.needsSetup) {
       localStorage.setItem(DRAFT_KEY, JSON.stringify({ apiId, apiHash }))
       localStorage.removeItem(CREDENTIALS_KEY)
     }
-    await closeClient()
+    if (current === epoch) await closeClient()
     throw error
   }
 }
 
 function connect(credentials, interactive) {
-  connecting ??= openClient(credentials, interactive).finally(() => { connecting = null })
+  if (!connecting) {
+    const opening = openClient(credentials, interactive).finally(() => {
+      if (connecting === opening) connecting = null
+    })
+    connecting = opening
+  }
   return connecting
 }
 
@@ -164,7 +211,78 @@ async function connectSaved() {
   await loadShared()
   const credentials = shared.value ?? readJson(CREDENTIALS_KEY)
   if (!credentials) throw needLoginError()
-  await withTimeout(connect(credentials, false), '連接 Telegram 逾時，請檢查網路。')
+  const opening = connect(credentials, false)
+  try {
+    await withTimeout(opening, '連接 Telegram 逾時，請檢查網路。')
+  } catch (error) {
+    // 放棄沒有回應的連線，下次才能重新開始。
+    if (connecting === opening) {
+      connecting = null
+      cancelPrompt()
+      await closeClient()
+    }
+    throw error
+  }
+}
+
+// 只重建發生問題的那條連線；多個下載同時失敗時共用一次重連。
+function reconnect(broken) {
+  if (client !== broken && !reconnecting) return connectSaved()
+  reconnecting ??= closeClient().then(connectSaved).finally(() => { reconnecting = null })
+  return reconnecting
+}
+
+const floodSeconds = error => /^FLOOD_(PREMIUM_)?WAIT_/.test(error.text ?? '')
+  ? Number(error.seconds ?? error.text.match(/\d+$/)?.[0] ?? MAX_FLOOD_WAIT_S)
+  : 0
+
+const isLoginLost = error => error.code === 401 || error.text?.startsWith('AUTH_KEY_')
+
+// 傳送要求；連線中斷（例如電腦睡眠、切換網路）時會自動重連後再試。
+async function callTelegram(run, signal) {
+  let reconnects = 0
+  let floods = 0
+  while (true) {
+    signal?.throwIfAborted()
+    if (takenOver.value) throw Object.assign(new Error('已改由另一個分頁播放。'), { connection: true })
+    await (reconnecting ?? connectSaved())
+    const used = client
+    const controller = new AbortController()
+    const cancel = () => controller.abort(signal.reason)
+    signal?.addEventListener('abort', cancel)
+    const startedAt = Date.now()
+    let stalled = false
+    const watchdog = setInterval(() => {
+      if (Date.now() - Math.max(startedAt, lastReplyAt) < STALL_MS) return
+      stalled = true
+      controller.abort(new Error('Telegram 沒有回應。'))
+    }, 1000)
+    const aborted = new Promise((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(controller.signal.reason))
+    })
+    try {
+      const result = await Promise.race([run(used, controller.signal), aborted])
+      lastReplyAt = Date.now()
+      return result
+    } catch (error) {
+      signal?.throwIfAborted()
+      const wait = floodSeconds(error)
+      if (wait) {
+        if (wait > MAX_FLOOD_WAIT_S || ++floods > 5) {
+          throw Object.assign(new Error(`Telegram 暫時限制下載速度，約 ${wait} 秒後可再試。`), { connection: true })
+        }
+        await sleep(wait * 1000)
+        continue
+      }
+      const connection = stalled || isLoginLost(error) || client !== used
+      if (!connection || ++reconnects > 2) throw Object.assign(error, { connection })
+      console.warn('Telegram 連線中斷，正在重新連接:', error)
+      await reconnect(used)
+    } finally {
+      clearInterval(watchdog)
+      signal?.removeEventListener('abort', cancel)
+    }
+  }
 }
 
 async function login(credentials) {
@@ -190,13 +308,15 @@ async function getGroupName(kind) {
 }
 
 async function getVideo(groupId, messageId) {
-  const [message] = await client.getMessages(groupId, [messageId]).catch(async error => {
+  const read = () => callTelegram(telegram => telegram.getMessages(groupId, [messageId]))
+  const [message] = await read().catch(async error => {
+    if (error.connection || error.needsSetup) throw error
     if (shared.value) {
       console.error(error)
       throw new Error('機器人讀不到影片群組，請確認它已加入群組並設為管理員，且群組 ID 正確。')
     }
     await listGroups() // 群組資料可能尚未保存，重新取得後再試一次。
-    return client.getMessages(groupId, [messageId])
+    return read()
   })
   if (!message) throw new Error(`群組裡找不到編號 ${messageId} 的影片，請到後台確認選對群組。`)
   const media = message.media
@@ -217,21 +337,33 @@ async function openGroup(secret) {
 
 async function uploadVideo(file, { caption, secret = false, onProgress }) {
   if (file.size > MAX_UPLOAD_BYTES) throw new Error('檔案超過 Telegram 的 2 GB 上限。')
+  takenOver.value = false
   const groupId = await openGroup(secret)
-  const message = await client.sendMedia(
+  await callTelegram(telegram => telegram.getMe()) // 先確認連線仍然有效
+  const send = () => client.sendMedia(
     groupId,
     { type: 'document', file, fileName: file.name },
     { caption, progressCallback: onProgress }
   )
+  const message = await (navigator.locks ? navigator.locks.request(UPLOAD_LOCK_NAME, send) : send())
   return message.id
 }
 
+// 停止下載。指定編號時，只關閉該影片，不影響後來開啟的影片。
+function closeVideo(id = source?.id) {
+  if (!source || source.id !== id) return
+  source.dispose()
+  source = null
+}
+
 async function openVideo(messageId, { secret = false } = {}) {
+  takenOver.value = false
+  closeVideo()
   await prepareWorker()
   const groupId = await openGroup(secret)
 
   const load = () => getVideo(groupId, Number(messageId))
-  let media = await withTimeout(load(), '讀取 Telegram 影片逾時。')
+  let media = await load()
   let dcId = media.dcId
   let refreshing = null
 
@@ -241,13 +373,13 @@ async function openVideo(messageId, { secret = false } = {}) {
     return refreshing
   }
 
-  async function fetchBlock(offset, limit) {
+  async function fetchBlock(offset, limit, signal) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const result = await client.call(
+        const result = await callTelegram((telegram, abortSignal) => telegram.call(
           { _: 'upload.getFile', location: locationOf(media), offset, limit },
-          { dcId, kind: 'download' }
-        )
+          { dcId, kind: 'download', abortSignal, floodSleepThreshold: 0 }
+        ), signal)
         if (result._ !== 'upload.file') throw new Error('Telegram 要求改用 CDN 下載，目前尚未支援。')
         downloadedBytes.value += result.bytes.length
         return result.bytes
@@ -266,17 +398,19 @@ async function openVideo(messageId, { secret = false } = {}) {
   downloadedBytes.value = 0
   streamError.value = ''
   source = { id, ...createRangeSource({ size: media.fileSize, mimeType, fetchBlock }) }
-  return { url: STREAM_PREFIX + id, fileName: media.fileName, size: media.fileSize }
+  return { id, url: STREAM_PREFIX + id, fileName: media.fileName, size: media.fileSize }
 }
 
 async function onWorkerMessage(event) {
   if (event.data?.type !== 'telegram-range') return
   const [port] = event.ports
   if (event.data.sourceId !== source?.id) return port.postMessage({ status: 404 })
+  const current = source
   try {
-    const reply = await source.respond(event.data.range)
+    const reply = await current.respond(event.data.range)
     port.postMessage(reply, reply.body ? [reply.body] : [])
   } catch (error) {
+    if (current !== source) return port.postMessage({ status: 404 }) // 影片已關閉
     streamError.value = describeTelegramError(error)
     port.postMessage({ status: 502 })
   }
@@ -308,10 +442,9 @@ function prepareWorker() {
 
 // 登出 Telegram，並移除這台裝置上的登入資料。
 async function logout() {
-  source = null
+  closeVideo()
   const loggedOut = user.value ? await client.logOut().then(() => true, () => false) : true
   await closeClient()
-  user.value = null
   for (const key of [CREDENTIALS_KEY, DRAFT_KEY, ...Object.values(GROUP_KEYS)]) localStorage.removeItem(key)
   await new Promise(resolve => {
     const request = indexedDB.deleteDatabase(DB_NAME)
@@ -327,7 +460,7 @@ export function useTelegramDirect() {
     savedCredentials: () => readJson(CREDENTIALS_KEY) ?? readJson(DRAFT_KEY),
     getGroup: kind => localStorage.getItem(GROUP_KEYS[kind]) ?? '',
     setGroup: (kind, id) => localStorage.setItem(GROUP_KEYS[kind], id),
-    closeVideo: () => { source = null },
+    takenOver, closeVideo,
     connectSaved, login, submitPrompt, cancelPrompt, listGroups, getGroupName, openVideo, uploadVideo, logout
   }
 }

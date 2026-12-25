@@ -19,9 +19,9 @@
         <section class="space-y-3 rounded-xl border-2 border-amber-500 bg-gray-800 p-4" data-test="old">
           <h2 class="text-lg font-bold text-amber-300">🟠 原本的：經過 Render</h2>
           <button class="action bg-amber-400" :disabled="!selected" @click="playOld">用原本的方式播放</button>
-          <video v-if="oldId" ref="oldPlayer" :key="oldId" :src="`${apiBaseUrl}/stream/${oldId}`" controls playsinline
+          <video v-if="oldId" ref="oldPlayer" :key="oldId" :src="apiBaseUrl ? `${apiBaseUrl}/stream/${oldId}` : undefined" controls playsinline
             autoplay class="player" @play="newPlayer?.pause()" @playing="markPlaying('old')"
-            @loadedmetadata="handleLoadedMetadata" @error="handleVideoError" />
+            @loadedmetadata="handleLoadedMetadata" @error="tryNextLine" />
           <p v-if="timing.old" class="text-sm">開始播放花了 {{ timing.old }} 秒</p>
           <p v-if="oldMessage" role="status" class="text-sm text-amber-200">{{ oldMessage }}</p>
         </section>
@@ -66,15 +66,17 @@ const opening = ref(false)
 const timing = reactive({ old: '', new: '' })
 const startedAt = { old: 0, new: 0 }
 
-const { apiBaseUrl, resetApiFailover, handleLoadedMetadata, handleVideoError } = useVideoApiFailover({
+const { apiBaseUrl, resetApiFailover, openLine, handleLoadedMetadata, tryNextLine } = useVideoApiFailover({
   videoPlayer: oldPlayer,
   resumeProgress: () => {},
-  onMessage: message => { oldMessage.value = message }
+  onMessage: message => { oldMessage.value = message },
+  onExhausted: () => { oldMessage.value = '所有線路目前都無法使用，請稍後再試。' }
 })
 
 const toMb = bytes => (bytes / 1024 / 1024).toFixed(1)
 
 function markPlaying(kind) {
+  if (kind === 'old') oldMessage.value = ''
   timing[kind] ||= ((performance.now() - startedAt[kind]) / 1000).toFixed(1)
 }
 
@@ -98,11 +100,11 @@ async function loadVideos() {
 function playOld() {
   newPlayer.value?.pause()
   resetApiFailover()
-  oldMessage.value = ''
+  oldMessage.value = '正在尋找可用的線路（主機休眠時最多約 1 分鐘）…'
   timing.old = ''
   startedAt.old = performance.now()
-  if (oldId.value === selected.value.messageId) oldPlayer.value?.load()
   oldId.value = selected.value.messageId
+  void openLine()
 }
 
 async function playNew() {
@@ -126,7 +128,7 @@ function onNewError() {
 }
 
 onMounted(() => loadVideos().catch(error => { listState.value = `影片清單讀取失敗：${error.message}` }))
-onBeforeUnmount(telegram.closeVideo)
+onBeforeUnmount(() => telegram.closeVideo())
 </script>
 
 <style scoped>
